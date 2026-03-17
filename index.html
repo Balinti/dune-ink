@@ -2,645 +2,517 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<title>Dune Ink - Free HTML5 Game</title>
+<meta name="description" content="Play Dune Ink - Tap to turn your serpent right through a desert grid. Use Phase Charges to ghost through your own ink trail before the sand swallows you.">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
-<meta name="google-adsense-account" content="ca-pub-4099346100621490">
-<title>SAND SERPENT — Dune Ink</title>
+<meta property="og:title" content="Dune Ink - Free HTML5 Game">
+<meta property="og:description" content="Snake survival with Phase Charges. One tap = turn right. Ghost through your own trail or die in the dunes.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="https://balinti.github.io/dune-ink/preview.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Dune Ink - Free HTML5 Game">
+<meta name="twitter:description" content="One tap = turn right. Phase Charges let you ghost through your own ink trail. Survive the dunes.">
+<meta name="theme-color" content="#1a0800">
 <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4099346100621490" crossorigin="anonymous"></script>
 <style>
-  *{margin:0;padding:0;box-sizing:border-box}
-  body{
-    background:#080604;
-    display:flex;
-    flex-direction:column;
-    align-items:center;
-    justify-content:flex-start;
-    min-height:100vh;
-    font-family:monospace;
-    overflow:hidden;
-    touch-action:none;
-    user-select:none;
-  }
-  canvas{
-    display:block;
-    width:100%;
-    max-width:420px;
-    max-height:750px;
-    margin:0 auto;
-    cursor:pointer;
-  }
+*{margin:0;padding:0;box-sizing:border-box}
+body{
+  background:#080400;
+  display:flex;
+  justify-content:center;
+  align-items:center;
+  min-height:100vh;
+  overflow:hidden;
+  touch-action:none;
+  font-family:'Courier New',monospace;
+}
+#gc{
+  position:relative;
+  width:min(420px,100vw);
+  height:min(750px,100vh);
+}
+canvas{
+  width:100%;
+  height:100%;
+  display:block;
+}
 </style>
 </head>
 <body>
-<canvas id="c"></canvas>
+<div id="gc"><canvas id="c"></canvas></div>
 <script>
-// ── CONSTANTS ──────────────────────────────────────────────────────────────────
-const CELL = 18;
-const COLS = 23;          // 23*18 = 414px
-const ROWS = 35;          // 35*18 = 630px
-const TOP_UI  = 50;
-const BOT_UI  = 70;
-const CW = COLS * CELL;   // 414
-const CH = ROWS * CELL;   // 630
-const CX = 420;           // canvas width
-const CY = TOP_UI + CH + BOT_UI; // 750
-const BX = (CX - CW) / 2; // board x offset = 3
-const BY = TOP_UI;         // board y offset = 50
-
-const DX = [1, 0, -1, 0]; // right down left up
-const DY = [0, 1,  0,-1];
-
-const TIERS = [
-  {score:    0, speed: 7, orbMs: 4000, maxQ: 3, rot: false},
-  {score:  500, speed: 9, orbMs: 4000, maxQ: 3, rot: false},
-  {score: 1000, speed: 9, orbMs: 6000, maxQ: 3, rot: false},
-  {score: 2000, speed:11, orbMs: 6000, maxQ: 2, rot: false},
-  {score: 3500, speed:11, orbMs: 6000, maxQ: 2, rot: true },
-  {score: 5000, speed:13, orbMs: 8000, maxQ: 2, rot: true },
-];
-
-// ── CANVAS ──────────────────────────────────────────────────────────────────────
 const canvas = document.getElementById('c');
 const ctx = canvas.getContext('2d');
+
+const W = 420, H = 750;
 const DPR = window.devicePixelRatio || 1;
-canvas.width  = CX * DPR;
-canvas.height = CY * DPR;
-canvas.style.maxHeight = CY + 'px';
+canvas.width = W * DPR;
+canvas.height = H * DPR;
 ctx.scale(DPR, DPR);
 
-// ── STATE ────────────────────────────────────────────────────────────────────────
-let gstate = 'start'; // start | playing | gameover
+const COLS = 20, ROWS = 28, CELL = 19;
+const GX = Math.floor((W - COLS * CELL) / 2);
+const GY = 70;
+const GW = COLS * CELL;
+const GH = ROWS * CELL;
+
+// Direction: 0=UP 1=RIGHT 2=DOWN 3=LEFT
+const DX = [0,1,0,-1];
+const DY = [-1,0,1,0];
+
+let best = parseInt(localStorage.getItem('duneink_best') || '0');
+let state = 'start';
 let snake, dir, nextDir;
-let trailSet, trailArr;   // trailArr: [{x,y,flicker}]
-let score, bestScore, dailyBest, challengeTarget;
+let trailMap, orbs;
 let charges, maxCharges;
-let orbs;                 // [{x,y,bobPhase,age}]
-let particles;            // [{x,y,vx,vy,life,maxLife,color,sz}]
-let floats;               // [{text,x,y,color,sz,life,maxLife,vy}]
-let moveTimer, moveMs;
-let orbTimer, orbMs;
-let shakeAmt, shakeMs;
-let flashA;
-let sandRushMs;
-let orbChain;
-let scoreScale, scaleMs;
-let newBestFlash;
-let deathDone, retryLock;
-let inkRotMs, inkActive;
-let sessionCount, runCount;
-let milestones;
-let crackLines = [];
-let deathTs = 0;
+let score;
+let moveTimer, moveInterval;
+let particles, floatTexts, phaseGlow;
+let shakeX, shakeY;
+let hue, frame;
 
-function tier() {
-  let t = TIERS[0];
-  for (const x of TIERS) if (score >= x.score) t = x;
-  return t;
-}
+function cellKey(x, y) { return x * 100 + y; }
 
-// ── CRACKS ───────────────────────────────────────────────────────────────────────
-function initCracks() {
-  crackLines = [];
-  for (let i = 0; i < 20; i++) {
-    const segs = [];
-    let cx = BX + Math.random() * CW;
-    let cy = BY + Math.random() * CH;
-    const n = 3 + Math.floor(Math.random() * 4);
-    for (let j = 0; j < n; j++) {
-      const a = Math.random() * Math.PI * 2;
-      const l = 8 + Math.random() * 28;
-      const nx = cx + Math.cos(a)*l;
-      const ny = cy + Math.sin(a)*l;
-      segs.push([cx,cy,nx,ny]);
-      cx = nx; cy = ny;
-    }
-    crackLines.push(segs);
-  }
-}
-
-// ── PERSISTENCE ──────────────────────────────────────────────────────────────────
-function loadBest() {
-  bestScore = +localStorage.getItem('ss_best') || 0;
-  const dk = 'ss_d_' + new Date().toISOString().slice(0,10);
-  dailyBest = +localStorage.getItem(dk) || 0;
-}
-function saveBest() {
-  if (score > bestScore) { bestScore = score; localStorage.setItem('ss_best', score); }
-  const dk = 'ss_d_' + new Date().toISOString().slice(0,10);
-  if (score > dailyBest) { dailyBest = score; localStorage.setItem(dk, score); }
-}
-
-// ── INIT GAME ────────────────────────────────────────────────────────────────────
 function initGame() {
-  const sx = Math.floor(COLS/2), sy = Math.floor(ROWS/2);
-  snake = [{x:sx,y:sy},{x:sx-1,y:sy},{x:sx-2,y:sy}];
-  dir = 0; nextDir = 0;
-  trailSet = new Set();
-  trailArr = [];
-  score = 0; charges = 3; maxCharges = 3;
-  orbs = []; particles = []; floats = [];
-  moveTimer = 0; moveMs = 1000/7;
-  orbTimer = 0; orbMs = 4000;
-  shakeAmt = 0; shakeMs = 0;
-  flashA = 0;
-  sandRushMs = 0;
-  orbChain = 0;
-  scoreScale = 1; scaleMs = 0;
-  newBestFlash = 0;
-  deathDone = false; retryLock = true;
-  inkRotMs = 0; inkActive = false;
-  milestones = new Set();
+  snake = [{x: 10, y: 13}];
+  dir = 1; nextDir = 1;
+  trailMap = new Map();
+  orbs = [];
+  charges = 3; maxCharges = 3;
+  score = 0;
+  moveTimer = 0; moveInterval = 10;
+  particles = []; floatTexts = [];
+  phaseGlow = new Map();
+  shakeX = 0; shakeY = 0;
+  hue = 32; frame = 0;
   for (let i = 0; i < 3; i++) spawnOrb();
-  setTimeout(() => { retryLock = false; }, 300);
-}
-
-// ── HELPERS ────────────────────────────────────────────────────────────────────
-function c2w(cx, cy) {
-  return { x: BX + cx*CELL + CELL/2, y: BY + cy*CELL + CELL/2 };
-}
-
-function freeCell() {
-  const sSet = new Set(snake.map(s=>`${s.x},${s.y}`));
-  const oSet = new Set(orbs.map(o=>`${o.x},${o.y}`));
-  for (let t = 0; t < 500; t++) {
-    const x = Math.floor(Math.random()*COLS);
-    const y = Math.floor(Math.random()*ROWS);
-    const k = `${x},${y}`;
-    if (!sSet.has(k) && !trailSet.has(k) && !oSet.has(k)) return {x,y};
-  }
-  return null;
 }
 
 function spawnOrb() {
   if (orbs.length >= 4) return;
-  const c = freeCell();
-  if (c) orbs.push({x:c.x, y:c.y, bobPhase:Math.random()*Math.PI*2, age:0});
+  for (let t = 0; t < 300; t++) {
+    const x = Math.floor(Math.random() * COLS);
+    const y = Math.floor(Math.random() * ROWS);
+    if (!trailMap.has(cellKey(x,y)) && !orbs.some(o=>o.x===x&&o.y===y)
+      && !(snake[0].x===x && snake[0].y===y)) {
+      orbs.push({x, y, pulse: Math.random() * Math.PI * 2});
+      return;
+    }
+  }
 }
 
-function burst(wx, wy, n, col, spread=3) {
-  for (let i = 0; i < n; i++) {
+function turnRight() { nextDir = (dir + 1) % 4; }
+
+function cellCenter(gx, gy) {
+  return { cx: GX + gx*CELL + CELL/2, cy: GY + gy*CELL + CELL/2 };
+}
+
+function spawnParticles(gx, gy, count, colorFn, spd, grav, sz, dec) {
+  const {cx,cy} = cellCenter(gx,gy);
+  for (let i = 0; i < count; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const s = spd * (0.5 + Math.random() * 0.8);
+    particles.push({
+      x: cx+(Math.random()-0.5)*CELL*0.5, y: cy+(Math.random()-0.5)*CELL*0.5,
+      vx: Math.cos(a)*s, vy: Math.sin(a)*s,
+      g: grav, life: 1, decay: dec||0.025,
+      size: sz*(0.6+Math.random()*0.8), color: colorFn(i)
+    });
+  }
+}
+
+function spawnPhaseParticles(gx, gy) {
+  const {cx,cy} = cellCenter(gx,gy);
+  // Teal phase burst
+  for (let i = 0; i < 18; i++) {
+    const a = (i/18)*Math.PI*2;
+    const s = 1.5+Math.random()*2.5;
+    particles.push({x:cx,y:cy,vx:Math.cos(a)*s,vy:Math.sin(a)*s,
+      g:0,life:1,decay:0.04,size:2+Math.random()*2,
+      color:`hsl(180,100%,${60+Math.random()*20}%)`});
+  }
+  // Sand shatter
+  for (let i = 0; i < 12; i++) {
     const a = Math.random()*Math.PI*2;
-    const s = 0.5 + Math.random()*spread;
-    particles.push({x:wx,y:wy,vx:Math.cos(a)*s,vy:Math.sin(a)*s,
-      life:300+Math.random()*250,maxLife:550,color:col,sz:2+Math.random()*3});
+    const s = 0.5+Math.random()*2;
+    particles.push({x:cx+(Math.random()-0.5)*CELL*0.6,y:cy+(Math.random()-0.5)*CELL*0.6,
+      vx:Math.cos(a)*s,vy:Math.sin(a)*s-1,g:0.12,life:1,decay:0.035,
+      size:2+Math.random()*3,color:`hsl(35,80%,${50+Math.random()*20}%)`});
   }
 }
 
-function addFloat(txt, x, y, col, sz) {
-  floats.push({text:txt,x,y,color:col,sz:sz||22,life:1100,maxLife:1100,vy:-0.7});
+function spawnOrbParticles(gx, gy) {
+  const {cx,cy} = cellCenter(gx,gy);
+  for (let i = 0; i < 20; i++) {
+    const a = (i/20)*Math.PI*2, s = 2+Math.random()*3;
+    particles.push({x:cx,y:cy,vx:Math.cos(a)*s,vy:Math.sin(a)*s,
+      g:0.05,life:1,decay:0.03,size:2.5+Math.random()*2,
+      color:`hsl(42,100%,${65+Math.random()*20}%)`});
+  }
 }
 
-function shake(a) { shakeAmt = a; shakeMs = 220; }
-
-// ── MOVE ─────────────────────────────────────────────────────────────────────────
-function doMove() {
-  dir = nextDir;
-  const h = snake[0];
-  const nx = h.x + DX[dir];
-  const ny = h.y + DY[dir];
-
-  // Wall = instant death
-  if (nx<0||nx>=COLS||ny<0||ny>=ROWS) { triggerDeath(); return; }
-
-  const key = `${nx},${ny}`;
-
-  // Trail collision
-  if (trailSet.has(key)) {
-    if (charges > 0) {
-      charges--;
-      const idx = trailArr.findIndex(t=>t.x===nx&&t.y===ny);
-      if (idx !== -1) { trailArr.splice(idx,1); trailSet.delete(key); }
-      const w = c2w(nx,ny);
-      burst(w.x, w.y, 22, '#c8a050');
-      // Crystal debris
-      const cx2 = CX/2 - (maxCharges-1)*14 + charges*28;
-      burst(cx2, BY+CH+35, 8, '#00e5ff', 2);
-      shake(5); flashA = 0.75;
-      moveTimer = -120; // ~120ms hitstop
-      if (navigator.vibrate) navigator.vibrate(30);
-    } else {
-      triggerDeath(); return;
-    }
+function spawnDeathParticles(gx, gy) {
+  const {cx,cy} = cellCenter(gx,gy);
+  for (let i = 0; i < 30; i++) {
+    const a = (i/30)*Math.PI*2, s = 2+Math.random()*5;
+    particles.push({x:cx,y:cy,vx:Math.cos(a)*s,vy:Math.sin(a)*s,
+      g:0.08,life:1,decay:0.02,size:3+Math.random()*4,
+      color:`hsl(${20+Math.random()*30},90%,${50+Math.random()*20}%)`});
   }
-
-  // Orb collection
-  const oi = orbs.findIndex(o=>o.x===nx&&o.y===ny);
-  if (oi !== -1) {
-    orbs.splice(oi,1);
-    orbChain++;
-    const w = c2w(nx,ny);
-    if (charges < maxCharges) {
-      charges++;
-      addFloat('+CHARGE', w.x, w.y, '#00e5ff', 18);
-    } else {
-      score += 200;
-      addFloat('+200', w.x, w.y, '#ffaa00', 18);
-    }
-    burst(w.x, w.y, 14, '#ffaa00', 2.5);
-    if (navigator.vibrate) navigator.vibrate(20);
-    if (orbChain===2) addFloat('CHAIN ×2', CX/2, BY+80, '#f5a623', 24);
-    if (orbChain===3) { addFloat('CHAIN ×3', CX/2, BY+80, '#f5a623', 26); flashA = 0.12; }
-    if (orbChain>=4)  { addFloat('SAND RUSH!', CX/2, BY+70, '#ffe066', 30); sandRushMs = 3000; }
-    spawnOrb();
-  } else {
-    orbChain = 0;
-  }
-
-  // Advance snake
-  snake.unshift({x:nx,y:ny});
-  const tail = snake[snake.length-1];
-  const tk = `${tail.x},${tail.y}`;
-  if (!trailSet.has(tk)) { trailSet.add(tk); trailArr.push({x:tail.x,y:tail.y,flicker:false}); }
-  snake.pop();
-
-  // Score
-  score++;
-  if (score > bestScore && bestScore > 0 && !newBestFlash) newBestFlash = 900;
-
-  if (score % 500 === 0 && !milestones.has(score)) {
-    milestones.add(score);
-    scoreScale = 1.5; scaleMs = 400;
-    addFloat('+500!', CX/2, TOP_UI/2, '#ffe066', 26);
-  }
-
-  // Update tier
-  const t = tier();
-  moveMs   = 1000/t.speed;
-  orbMs    = t.orbMs;
-  inkActive = t.rot;
-  if (maxCharges !== t.maxQ) { maxCharges = t.maxQ; charges = Math.min(charges, maxCharges); }
-  while (orbs.length < 2) spawnOrb();
 }
 
-function triggerDeath() {
-  gstate = 'gameover';
-  deathTs = performance.now();
-  saveBest();
-  for (const s of trailArr) { const w=c2w(s.x,s.y); burst(w.x,w.y,5,'#7b2fe0'); }
-  for (const s of snake)    { const w=c2w(s.x,s.y); burst(w.x,w.y,7,'#f5a623'); }
-  shake(9); flashA = 0.9;
-  if (navigator.vibrate) navigator.vibrate([50,30,50]);
-  history.pushState({go:true,score}, '', location.href.split('?')[0]+'?s='+score);
-  runCount = (runCount||0)+1;
-  setTimeout(() => { deathDone = true; retryLock = false; }, 900);
+function addFloat(gx, gy, text, color) {
+  const {cx,cy} = cellCenter(gx,gy);
+  floatTexts.push({x:cx,y:cy,text,color:color||'#fff',life:1,decay:0.025});
 }
 
-// ── UPDATE ────────────────────────────────────────────────────────────────────────
-let lastTs = 0;
-function update(ts) {
-  const dt = Math.min(ts-lastTs, 100);
-  lastTs = ts;
-
-  if (gstate === 'playing') {
-    moveTimer += dt;
-    if (moveTimer >= moveMs) { moveTimer = 0; doMove(); }
-
-    orbTimer += dt;
-    if (orbTimer >= orbMs) { orbTimer = 0; spawnOrb(); }
-
-    if (inkActive) {
-      inkRotMs += dt;
-      if (inkRotMs > 600) {
-        inkRotMs = 0;
-        if (trailArr.length) trailArr[Math.floor(Math.random()*trailArr.length)].flicker ^= 1;
-      }
-    }
-
-    if (sandRushMs > 0) sandRushMs -= dt;
-    if (scaleMs > 0) { scaleMs -= dt; scoreScale = 1 + 0.5*(scaleMs/400); } else scoreScale = 1;
-    if (newBestFlash > 0) newBestFlash -= dt;
-    for (const o of orbs) o.age += dt;
-  }
-
-  if (shakeMs > 0) { shakeMs -= dt; if (shakeMs <= 0) shakeAmt = 0; }
-  if (flashA > 0) flashA = Math.max(0, flashA - dt*0.004);
-
-  for (let i = particles.length-1; i >= 0; i--) {
-    const p = particles[i];
-    p.life -= dt;
-    if (p.life <= 0) { particles.splice(i,1); continue; }
-    p.x += p.vx; p.y += p.vy; p.vy += 0.06; p.vx *= 0.96;
-  }
-  for (let i = floats.length-1; i >= 0; i--) {
-    const f = floats[i];
-    f.life -= dt;
-    if (f.life <= 0) { floats.splice(i,1); continue; }
-    f.y += f.vy;
-  }
-
-  draw(ts);
-  requestAnimationFrame(update);
+function die() {
+  spawnDeathParticles(snake[0].x, snake[0].y);
+  shakeX = 14; shakeY = 10;
+  if (score > best) { best = score; localStorage.setItem('duneink_best', best); }
+  state = 'gameover';
 }
 
-// ── DRAW ──────────────────────────────────────────────────────────────────────────
-function draw(ts) {
-  ctx.save();
-  if (shakeAmt > 0) ctx.translate((Math.random()-.5)*shakeAmt*2, (Math.random()-.5)*shakeAmt*2);
-
-  // BG
-  ctx.fillStyle = '#100d08';
-  ctx.fillRect(0,0,CX,CY);
-
-  // Crack lines
-  ctx.save();
-  ctx.strokeStyle = 'rgba(38,28,16,0.8)'; ctx.lineWidth = 0.7;
-  for (const c of crackLines) for (const [x1,y1,x2,y2] of c) {
-    ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.stroke();
-  }
-  ctx.restore();
-
-  // Board border
-  ctx.strokeStyle = 'rgba(100,60,20,0.35)'; ctx.lineWidth = 1;
-  ctx.strokeRect(BX, BY, CW, CH);
-
-  if (gstate === 'start') { drawStart(ts); }
-  else { drawBoard(ts); if (gstate === 'gameover') drawGameOver(ts); }
-
-  // Flash
-  if (flashA > 0) {
-    ctx.fillStyle = `rgba(255,255,255,${flashA})`;
-    ctx.fillRect(0,0,CX,CY);
-  }
-
-  // Float texts
-  for (const f of floats) {
-    ctx.save();
-    ctx.globalAlpha = Math.min(1, (f.life/f.maxLife)*2);
-    ctx.font = `bold ${f.sz}px monospace`;
-    ctx.fillStyle = f.color; ctx.textAlign = 'center';
-    ctx.fillText(f.text, f.x, f.y);
-    ctx.restore();
-  }
-
-  ctx.restore();
-}
-
-// ── DRAW START ────────────────────────────────────────────────────────────────────
-function drawStart(ts) {
-  ctx.save(); ctx.textAlign = 'center';
-
-  ctx.font = 'bold 34px monospace'; ctx.fillStyle = '#ffe066';
-  ctx.fillText('SAND SERPENT', CX/2, CY/2 - 130);
-  ctx.font = '13px monospace'; ctx.fillStyle = '#c8813a';
-  ctx.fillText('DUNE INK', CX/2, CY/2 - 104);
-
-  ctx.font = '15px monospace'; ctx.fillStyle = 'rgba(200,160,80,0.9)';
-  ctx.fillText('TAP  =  TURN RIGHT', CX/2, CY/2 - 55);
-  ctx.fillText('PHASE CHARGES let you ghost', CX/2, CY/2 - 28);
-  ctx.fillText('through your own ink trail', CX/2, CY/2 - 6);
-  ctx.fillText('WALLS  =  INSTANT DEATH', CX/2, CY/2 + 22);
-
-  ctx.font = '13px monospace'; ctx.fillStyle = '#00e5ff';
-  ctx.fillText('◆ ◆ ◆  =  PHASE CHARGES', CX/2, CY/2 + 58);
-  ctx.font = '12px monospace'; ctx.fillStyle = 'rgba(0,180,200,0.5)';
-  ctx.fillText('collect amber orbs to recharge', CX/2, CY/2 + 76);
-
-  const pulse = 0.55 + 0.45*Math.sin(ts*0.003);
-  ctx.font = 'bold 20px monospace'; ctx.fillStyle = `rgba(255,224,102,${pulse})`;
-  ctx.fillText('TAP TO BEGIN', CX/2, CY/2 + 120);
-
-  if (bestScore > 0) {
-    ctx.font = '13px monospace'; ctx.fillStyle = 'rgba(180,130,60,0.55)';
-    ctx.fillText('BEST: ' + bestScore, CX/2, CY/2 + 150);
-  }
-  if (dailyBest > 0) {
-    ctx.font = '12px monospace'; ctx.fillStyle = 'rgba(140,100,40,0.45)';
-    ctx.fillText('TODAY: ' + dailyBest, CX/2, CY/2 + 170);
-  }
-  if (challengeTarget > 0) {
-    ctx.font = '14px monospace'; ctx.fillStyle = 'rgba(200,120,0,0.65)';
-    ctx.fillText('BEAT: ' + challengeTarget, CX/2, CY/2 + 194);
-  }
-  ctx.restore();
-}
-
-// ── DRAW BOARD ────────────────────────────────────────────────────────────────────
-function drawBoard(ts) {
-  // Trail segments
-  for (const seg of trailArr) {
-    const px = BX + seg.x*CELL, py = BY + seg.y*CELL;
-    const a = seg.flicker ? 0.25 + 0.25*Math.sin(ts*0.01) : 1;
-    ctx.globalAlpha = a;
-    ctx.fillStyle = '#2a0a50';
-    ctx.fillRect(px, py, CELL, CELL);
-    const g = 0.45 + 0.35*Math.sin(ts*0.003 + seg.x*0.4 + seg.y*0.3);
-    ctx.fillStyle = `rgba(123,47,224,${g})`;
-    ctx.fillRect(px+2, py+2, CELL-4, CELL-4);
-    ctx.globalAlpha = 1;
-  }
-
-  // Sand Rush shimmer on body
-  if (sandRushMs > 0) {
-    const a = 0.35*(sandRushMs/3000);
-    for (let i = 1; i < snake.length; i++) {
-      const s = snake[i];
-      ctx.fillStyle = `rgba(255,200,0,${a})`;
-      ctx.fillRect(BX+s.x*CELL, BY+s.y*CELL, CELL, CELL);
-    }
-  }
-
-  // Snake body
-  for (let i = snake.length-1; i >= 1; i--) {
-    const s = snake[i], t = i/snake.length;
-    const r = Math.round(248-80*t), g2 = Math.round(166-86*t), b = Math.round(35+10*t);
-    ctx.fillStyle = `rgb(${r},${g2},${b})`;
-    ctx.fillRect(BX+s.x*CELL+1, BY+s.y*CELL+1, CELL-2, CELL-2);
-  }
-
-  // Head
-  if (snake.length) {
-    const h = snake[0];
-    ctx.fillStyle = '#ffe066';
-    ctx.fillRect(BX+h.x*CELL, BY+h.y*CELL, CELL, CELL);
-    // Eyes
-    ctx.fillStyle = '#100d08';
-    const ex = BX+h.x*CELL, ey = BY+h.y*CELL;
-    const E = [[{x:12,y:3},{x:12,y:11}],[{x:3,y:12},{x:11,y:12}],
-               [{x:2,y:3},{x:2,y:11}],  [{x:3,y:2}, {x:11,y:2}]];
-    for (const e of E[dir]) ctx.fillRect(ex+e.x, ey+e.y, 3, 3);
-  }
-
-  // Orbs
-  for (const o of orbs) {
-    const wx = BX+o.x*CELL+CELL/2;
-    const wy = BY+o.y*CELL+CELL/2 + Math.sin(o.age*0.002+o.bobPhase)*2.5;
-    const grd = ctx.createRadialGradient(wx,wy,1,wx,wy,CELL*0.75);
-    grd.addColorStop(0,'rgba(255,170,0,0.9)');
-    grd.addColorStop(0.5,'rgba(255,243,176,0.35)');
-    grd.addColorStop(1,'rgba(255,170,0,0)');
-    ctx.fillStyle = grd;
-    ctx.beginPath(); ctx.arc(wx,wy,CELL*0.75,0,Math.PI*2); ctx.fill();
-    ctx.fillStyle = '#ffaa00';
-    ctx.beginPath(); ctx.arc(wx,wy,CELL*0.28,0,Math.PI*2); ctx.fill();
-    ctx.fillStyle = '#fff3b0';
-    ctx.beginPath(); ctx.arc(wx-2,wy-2,CELL*0.11,0,Math.PI*2); ctx.fill();
-  }
+function update() {
+  frame++;
+  hue = 32 + Math.sin(frame*0.003)*8;
 
   // Particles
-  for (const p of particles) {
-    const t = p.life/p.maxLife;
-    ctx.globalAlpha = t;
-    ctx.fillStyle = p.color;
-    ctx.fillRect(p.x-p.sz/2, p.y-p.sz/2, p.sz*t, p.sz*t);
+  for (let i = particles.length-1; i >= 0; i--) {
+    const p = particles[i];
+    p.x+=p.vx; p.y+=p.vy; p.vy+=p.g; p.vx*=0.97; p.vy*=0.97;
+    p.life-=p.decay;
+    if (p.life<=0) particles.splice(i,1);
   }
-  ctx.globalAlpha = 1;
-
-  // ── TOP UI ────────────────────────────────────────────────────────────────────
-  ctx.save(); ctx.textAlign = 'center';
-
-  ctx.save();
-  if (scoreScale > 1) {
-    ctx.translate(CX/2, TOP_UI/2+4); ctx.scale(scoreScale,scoreScale); ctx.translate(-CX/2,-(TOP_UI/2+4));
+  // Float texts
+  for (let i = floatTexts.length-1; i >= 0; i--) {
+    const f = floatTexts[i];
+    f.y-=0.8; f.life-=f.decay;
+    if (f.life<=0) floatTexts.splice(i,1);
   }
-  ctx.font = 'bold 28px monospace'; ctx.fillStyle = '#f5e6c8';
-  ctx.fillText(score, CX/2, TOP_UI/2+10);
-  ctx.restore();
+  // Phase glow decay
+  for (const [k,v] of phaseGlow) { v.life-=0.05; if(v.life<=0) phaseGlow.delete(k); }
+  // Shake decay
+  shakeX*=0.75; shakeY*=0.75;
+  if (Math.abs(shakeX)<0.1) shakeX=0;
+  if (Math.abs(shakeY)<0.1) shakeY=0;
 
-  if (bestScore > 0) {
-    ctx.font = '11px monospace'; ctx.fillStyle = 'rgba(180,140,60,0.35)';
-    ctx.fillText('BEST ' + Math.max(bestScore,score), CX/2, TOP_UI-5);
+  moveTimer++;
+  if (moveTimer < moveInterval) return;
+  moveTimer = 0;
+
+  dir = nextDir;
+  const hx = snake[0].x + DX[dir];
+  const hy = snake[0].y + DY[dir];
+
+  // Wall = death
+  if (hx<0||hx>=COLS||hy<0||hy>=ROWS) { die(); return; }
+
+  const k = cellKey(hx,hy);
+
+  // Trail collision
+  if (trailMap.has(k)) {
+    if (charges > 0) {
+      charges--;
+      spawnPhaseParticles(hx, hy);
+      trailMap.delete(k);
+      phaseGlow.set(k, {x:hx,y:hy,life:1});
+      addFloat(hx, hy, 'PHASE', '#00ffee');
+    } else { die(); return; }
   }
-  if (newBestFlash > 0) {
-    ctx.fillStyle = `rgba(255,215,0,${newBestFlash/900})`;
-    ctx.font = 'bold 13px monospace'; ctx.fillText('+NEW BEST!', CX/2, TOP_UI/2-10);
-  }
-  if (challengeTarget > 0) {
-    ctx.fillStyle = 'rgba(200,120,0,0.5)'; ctx.font = '11px monospace';
-    ctx.textAlign = 'right';
-    ctx.fillText('BEAT:'+challengeTarget, CX-6, 18);
-  }
-  ctx.restore();
 
-  // ── BOTTOM UI (charges) ───────────────────────────────────────────────────────
-  const baseY = BY + CH + 35;
-  const sp = 28;
-  const startX = CX/2 - (maxCharges-1)*sp/2;
+  // Previous head → trail
+  const ph = snake[0];
+  trailMap.set(cellKey(ph.x,ph.y), {hue:hue+(Math.random()-0.5)*8, age:0});
+  snake[0] = {x:hx, y:hy};
+  for (const v of trailMap.values()) v.age++;
 
-  ctx.save(); ctx.textAlign = 'center';
-  ctx.font = '10px monospace'; ctx.fillStyle = 'rgba(100,200,255,0.4)';
-  ctx.fillText('PHASE', CX/2, baseY-20);
-  ctx.restore();
+  score++;
 
-  for (let i = 0; i < maxCharges; i++) {
-    const x = startX + i*sp;
-    const active = i < charges;
-    const pulse = active ? 0.7+0.3*Math.sin(ts*0.003+i) : 0.2;
-    ctx.save();
-    if (active) {
-      const grd = ctx.createRadialGradient(x,baseY,1,x,baseY,14);
-      grd.addColorStop(0,`rgba(0,229,255,${pulse})`);
-      grd.addColorStop(1,'rgba(0,229,255,0)');
-      ctx.fillStyle = grd;
-      ctx.beginPath(); ctx.arc(x,baseY,14,0,Math.PI*2); ctx.fill();
+  // Orb collection
+  for (let i = orbs.length-1; i >= 0; i--) {
+    const o = orbs[i];
+    if (o.x===hx && o.y===hy) {
+      orbs.splice(i,1);
+      if (charges >= maxCharges) {
+        score += 200; addFloat(hx,hy,'+200','#ffe066');
+      } else {
+        charges++; score += 100; addFloat(hx,hy,'+100 ◈','#44ffcc');
+      }
+      spawnOrbParticles(hx,hy);
+      spawnOrb();
     }
-    ctx.beginPath();
-    ctx.moveTo(x,baseY-9); ctx.lineTo(x+7,baseY); ctx.lineTo(x,baseY+9); ctx.lineTo(x-7,baseY);
-    ctx.closePath();
-    ctx.fillStyle = active ? `rgba(0,229,255,${pulse})` : 'rgba(50,80,100,0.3)';
-    ctx.fill();
-    ctx.strokeStyle = active ? '#00e5ff' : 'rgba(0,100,120,0.3)'; ctx.lineWidth = 1; ctx.stroke();
-    ctx.restore();
   }
+  while (orbs.length < 2) spawnOrb();
 
-  if (dailyBest > 0) {
-    ctx.save(); ctx.textAlign = 'center';
-    ctx.font = '10px monospace'; ctx.fillStyle = 'rgba(140,100,40,0.45)';
-    ctx.fillText('TODAY ' + dailyBest, CX/2, BY+CH+BOT_UI-8);
-    ctx.restore();
+  moveInterval = Math.max(3, 10 - Math.floor(score/150));
+}
+
+// ─── DRAW ───────────────────────────────────────────────────
+
+function rr(x,y,w,h,r) {
+  ctx.beginPath();
+  ctx.moveTo(x+r,y);
+  ctx.lineTo(x+w-r,y); ctx.arcTo(x+w,y,x+w,y+r,r);
+  ctx.lineTo(x+w,y+h-r); ctx.arcTo(x+w,y+h,x+w-r,y+h,r);
+  ctx.lineTo(x+r,y+h); ctx.arcTo(x,y+h,x,y+h-r,r);
+  ctx.lineTo(x,y+r); ctx.arcTo(x,y,x+r,y,r);
+  ctx.closePath();
+}
+
+function drawBackground() {
+  const g = ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,'#060300');
+  g.addColorStop(0.5,'#0e0600');
+  g.addColorStop(1,'#150900');
+  ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+  // Stars
+  ctx.fillStyle='rgba(255,240,200,0.15)';
+  for (let i=0;i<40;i++) {
+    const sx=(i*137.5)%W, sy=(i*97.3)%(GY-10);
+    const sr=0.5+(i%3)*0.3;
+    ctx.beginPath(); ctx.arc(sx,sy,sr,0,Math.PI*2); ctx.fill();
   }
 }
 
-// ── DRAW GAME OVER ────────────────────────────────────────────────────────────────
-function drawGameOver(ts) {
-  ctx.fillStyle = 'rgba(10,8,5,0.8)'; ctx.fillRect(0,0,CX,CY);
-  ctx.save(); ctx.textAlign = 'center';
-
-  ctx.font = 'bold 16px monospace'; ctx.fillStyle = '#c8a050';
-  ctx.fillText('SWALLOWED BY THE DUNE', CX/2, CY/2-70);
-
-  ctx.font = 'bold 54px monospace'; ctx.fillStyle = '#f5e6c8';
-  ctx.fillText(score, CX/2, CY/2+12);
-
-  ctx.font = '16px monospace';
-  ctx.fillStyle = score >= bestScore ? '#ffd700' : 'rgba(180,140,60,0.65)';
-  ctx.fillText('BEST: ' + bestScore, CX/2, CY/2+46);
-
-  if (dailyBest > 0) {
-    ctx.font = '12px monospace'; ctx.fillStyle = 'rgba(140,100,40,0.5)';
-    ctx.fillText('TODAY: ' + dailyBest, CX/2, CY/2+68);
+function drawGrid() {
+  ctx.strokeStyle='rgba(180,120,40,0.06)'; ctx.lineWidth=0.5;
+  for (let c=0;c<=COLS;c++) {
+    ctx.beginPath(); ctx.moveTo(GX+c*CELL,GY); ctx.lineTo(GX+c*CELL,GY+GH); ctx.stroke();
   }
-
-  if (deathDone) {
-    const pulse = 0.5+0.5*Math.sin(ts*0.004);
-    ctx.font = 'bold 17px monospace'; ctx.fillStyle = `rgba(245,166,35,${pulse})`;
-    ctx.fillText('TAP TO RISE AGAIN', CX/2, CY/2+122);
-
-    ctx.font = '13px monospace'; ctx.fillStyle = 'rgba(160,100,30,0.5)';
-    ctx.fillText('[ SHARE SCORE ]', CX/2, CY/2+150);
+  for (let r=0;r<=ROWS;r++) {
+    ctx.beginPath(); ctx.moveTo(GX,GY+r*CELL); ctx.lineTo(GX+GW,GY+r*CELL); ctx.stroke();
   }
+  ctx.strokeStyle='rgba(200,140,50,0.25)'; ctx.lineWidth=1;
+  ctx.strokeRect(GX,GY,GW,GH);
+}
 
+function drawTrail() {
+  for (const [k,v] of trailMap) {
+    const cx2=Math.floor(k/100), cy2=k%100;
+    const px=GX+cx2*CELL, py=GY+cy2*CELL;
+    const pad=1.5;
+    ctx.fillStyle=`hsla(${v.hue},75%,42%,0.8)`;
+    rr(px+pad,py+pad,CELL-pad*2,CELL-pad*2,3); ctx.fill();
+    ctx.fillStyle=`hsla(${v.hue},90%,70%,0.10)`;
+    rr(px+pad+1,py+pad+1,CELL-pad*2-3,CELL-pad*2-3,2); ctx.fill();
+  }
+}
+
+function drawPhaseGlow() {
+  for (const [k,v] of phaseGlow) {
+    const px=GX+v.x*CELL, py=GY+v.y*CELL;
+    ctx.fillStyle=`rgba(0,255,220,${v.life*0.6})`;
+    rr(px+1,py+1,CELL-2,CELL-2,4); ctx.fill();
+  }
+}
+
+function drawOrbs() {
+  for (const o of orbs) {
+    o.pulse+=0.06;
+    const px=GX+o.x*CELL+CELL/2, py=GY+o.y*CELL+CELL/2;
+    const r=4+Math.sin(o.pulse)*1.2;
+    // Glow
+    const g=ctx.createRadialGradient(px,py,0,px,py,r*3);
+    g.addColorStop(0,'rgba(255,180,0,0.5)');
+    g.addColorStop(0.4,'rgba(255,140,0,0.2)');
+    g.addColorStop(1,'rgba(255,100,0,0)');
+    ctx.fillStyle=g; ctx.beginPath(); ctx.arc(px,py,r*3,0,Math.PI*2); ctx.fill();
+    // Core
+    const c=ctx.createRadialGradient(px-r*0.2,py-r*0.2,0,px,py,r);
+    c.addColorStop(0,'#fff8e0'); c.addColorStop(0.4,'#ffcc00'); c.addColorStop(1,'#ff8800');
+    ctx.fillStyle=c; ctx.beginPath(); ctx.arc(px,py,r,0,Math.PI*2); ctx.fill();
+    // Sparkles
+    ctx.strokeStyle='rgba(255,220,80,0.6)'; ctx.lineWidth=0.8;
+    for (let i=0;i<4;i++) {
+      const a=frame*0.05+i*Math.PI/2;
+      const d1=r+2, d2=r+5+Math.sin(o.pulse*2)*2;
+      ctx.beginPath(); ctx.moveTo(px+Math.cos(a)*d1,py+Math.sin(a)*d1);
+      ctx.lineTo(px+Math.cos(a)*d2,py+Math.sin(a)*d2); ctx.stroke();
+    }
+  }
+}
+
+function drawHead() {
+  const hd=snake[0];
+  const px=GX+hd.x*CELL, py=GY+hd.y*CELL;
+  const cx2=px+CELL/2, cy2=py+CELL/2;
+  const gr=CELL*(0.8+Math.sin(frame*0.12)*0.15);
+  const g=ctx.createRadialGradient(cx2,cy2,0,cx2,cy2,gr);
+  g.addColorStop(0,`hsla(${hue+20},100%,80%,0.6)`);
+  g.addColorStop(0.5,`hsla(${hue},90%,60%,0.25)`);
+  g.addColorStop(1,'rgba(0,0,0,0)');
+  ctx.fillStyle=g; ctx.beginPath(); ctx.arc(cx2,cy2,gr,0,Math.PI*2); ctx.fill();
+  const pad=1.5;
+  const hg=ctx.createRadialGradient(cx2-2,cy2-2,0,cx2,cy2,CELL*0.7);
+  hg.addColorStop(0,`hsl(${hue+15},100%,90%)`);
+  hg.addColorStop(0.5,`hsl(${hue},95%,65%)`);
+  hg.addColorStop(1,`hsl(${hue-5},80%,45%)`);
+  ctx.fillStyle=hg; rr(px+pad,py+pad,CELL-pad*2,CELL-pad*2,4); ctx.fill();
+  // Eye
+  ctx.fillStyle='rgba(0,0,0,0.6)';
+  ctx.beginPath(); ctx.arc(cx2+DX[dir]*3,cy2+DY[dir]*3,2,0,Math.PI*2); ctx.fill();
+}
+
+function drawParticles() {
+  for (const p of particles) {
+    ctx.globalAlpha=p.life;
+    ctx.fillStyle=p.color;
+    ctx.beginPath(); ctx.arc(p.x,p.y,p.size*p.life,0,Math.PI*2); ctx.fill();
+  }
+  ctx.globalAlpha=1;
+}
+
+function drawFloats() {
+  ctx.font='bold 11px "Courier New"'; ctx.textAlign='center';
+  for (const f of floatTexts) {
+    ctx.globalAlpha=f.life; ctx.fillStyle=f.color;
+    ctx.fillText(f.text,f.x,f.y);
+  }
+  ctx.globalAlpha=1;
+}
+
+function drawCharges() {
+  const totalW=maxCharges*28+(maxCharges-1)*8;
+  const startX=W/2-totalW/2;
+  const baseY=GY+GH+22;
+  ctx.font='10px "Courier New"'; ctx.fillStyle='rgba(180,140,60,0.6)'; ctx.textAlign='center';
+  ctx.fillText('PHASE CHARGES',W/2,baseY-10);
+  for (let i=0;i<maxCharges;i++) {
+    const x=startX+i*36+14, y=baseY+10;
+    const filled=i<charges;
+    if (filled) {
+      const g=ctx.createRadialGradient(x,y,0,x,y,18);
+      g.addColorStop(0,'rgba(0,255,220,0.3)'); g.addColorStop(1,'rgba(0,0,0,0)');
+      ctx.fillStyle=g; ctx.beginPath(); ctx.arc(x,y,18,0,Math.PI*2); ctx.fill();
+    }
+    const s=filled?9:7;
+    const pulse=filled?1+Math.sin(frame*0.08+i*1.2)*0.08:0.8;
+    ctx.save(); ctx.translate(x,y); ctx.scale(pulse,pulse);
+    ctx.beginPath(); ctx.moveTo(0,-s); ctx.lineTo(s*0.65,0); ctx.lineTo(0,s); ctx.lineTo(-s*0.65,0); ctx.closePath();
+    if (filled) {
+      const cg=ctx.createLinearGradient(0,-s,0,s);
+      cg.addColorStop(0,'#aaffee'); cg.addColorStop(0.5,'#00ddcc'); cg.addColorStop(1,'#006655');
+      ctx.fillStyle=cg; ctx.fill();
+      ctx.strokeStyle='rgba(0,255,220,0.8)';
+    } else {
+      ctx.fillStyle='rgba(100,80,50,0.3)'; ctx.fill();
+      ctx.strokeStyle='rgba(140,100,50,0.4)';
+    }
+    ctx.lineWidth=1; ctx.stroke(); ctx.restore();
+  }
+}
+
+function drawHUD() {
+  ctx.font='bold 13px "Courier New"';
+  ctx.textAlign='left'; ctx.fillStyle=`hsl(${hue+10},80%,70%)`;
+  ctx.fillText(`◈ ${score}`,GX+4,22);
+  ctx.textAlign='right'; ctx.fillStyle='rgba(200,160,80,0.6)';
+  ctx.fillText(`BEST ${best}`,GX+GW-4,22);
+  ctx.textAlign='center'; ctx.font='9px "Courier New"';
+  ctx.fillStyle=`hsl(${hue},60%,50%)`;
+  ctx.fillText(`▶ LVL ${11-moveInterval}`,W/2,22);
+  const fillPct=trailMap.size/(COLS*ROWS);
+  if (fillPct>0.4) {
+    ctx.globalAlpha=0.5+Math.sin(frame*0.2)*0.3;
+    ctx.font='bold 9px "Courier New"'; ctx.fillStyle='#ff6633'; ctx.textAlign='center';
+    ctx.fillText('DUNES CLOSING IN',W/2,50);
+    ctx.globalAlpha=1;
+  }
+}
+
+function drawStart() {
+  ctx.fillStyle='rgba(8,4,0,0.88)'; ctx.fillRect(0,0,W,H);
+  ctx.save();
+  ctx.shadowColor=`hsl(35,100%,60%)`; ctx.shadowBlur=30;
+  const tg=ctx.createLinearGradient(W/2-120,0,W/2+120,0);
+  tg.addColorStop(0,'#cc8800'); tg.addColorStop(0.5,'#ffe066'); tg.addColorStop(1,'#cc8800');
+  ctx.fillStyle=tg; ctx.textAlign='center';
+  ctx.font='bold 60px "Courier New"'; ctx.fillText('DUNE',W/2,H/2-100);
+  ctx.font='bold 52px "Courier New"'; ctx.fillStyle='#ffaa22';
+  ctx.fillText('INK',W/2,H/2-42);
+  ctx.restore();
+  ctx.font='12px "Courier New"'; ctx.fillStyle='rgba(220,180,80,0.8)'; ctx.textAlign='center';
+  ctx.fillText('Sand Serpent Trail Survival',W/2,H/2+2);
+  const rules=[
+    '◀ TAP = turn right',
+    '◈ collect Sand Orbs for Phase Charges',
+    '◊ Phase Charges: ghost through your trail',
+    '✕ walls = instant death'
+  ];
+  rules.forEach((r,i)=>{
+    ctx.font='11px "Courier New"';
+    ctx.fillStyle=i<2?'rgba(255,200,80,0.75)':'rgba(0,220,180,0.75)';
+    ctx.fillText(r,W/2,H/2+40+i*22);
+  });
+  ctx.globalAlpha=0.6+Math.sin(frame*0.08)*0.4;
+  ctx.font='bold 15px "Courier New"'; ctx.fillStyle='#fff'; ctx.textAlign='center';
+  ctx.fillText('TAP TO START',W/2,H/2+148);
+  ctx.globalAlpha=1;
+}
+
+function drawOver() {
+  ctx.fillStyle='rgba(6,3,0,0.86)'; ctx.fillRect(0,0,W,H);
+  ctx.save();
+  ctx.shadowColor='#ff4400'; ctx.shadowBlur=20;
+  ctx.font='bold 38px "Courier New"'; ctx.textAlign='center'; ctx.fillStyle='#ff6633';
+  ctx.fillText('BURIED',W/2,H/2-90);
+  ctx.restore();
+  ctx.font='12px "Courier New"'; ctx.fillStyle='rgba(180,140,60,0.7)'; ctx.textAlign='center';
+  ctx.fillText('ink reclaimed by the dunes',W/2,H/2-58);
+  ctx.font='bold 28px "Courier New"'; ctx.fillStyle=`hsl(${hue+10},90%,70%)`;
+  ctx.textAlign='center'; ctx.fillText(`${score}`,W/2,H/2-10);
+  ctx.font='11px "Courier New"'; ctx.fillStyle='rgba(200,160,60,0.6)';
+  ctx.fillText('SCORE',W/2,H/2+14);
+  if (score>=best && score>0) {
+    ctx.globalAlpha=0.7+Math.sin(frame*0.1)*0.3;
+    ctx.font='bold 11px "Courier New"'; ctx.fillStyle='#ffe066';
+    ctx.fillText('✦ NEW BEST ✦',W/2,H/2+40); ctx.globalAlpha=1;
+  } else {
+    ctx.font='11px "Courier New"'; ctx.fillStyle='rgba(160,120,50,0.6)';
+    ctx.fillText(`BEST  ${best}`,W/2,H/2+40);
+  }
+  ctx.font='11px "Courier New"'; ctx.fillStyle='rgba(0,200,180,0.6)';
+  ctx.fillText(`◊ ${charges} charge${charges===1?'':'s'} remaining`,W/2,H/2+68);
+  ctx.globalAlpha=0.6+Math.sin(frame*0.08)*0.4;
+  ctx.font='bold 14px "Courier New"'; ctx.fillStyle='#fff'; ctx.textAlign='center';
+  ctx.fillText('TAP TO RETRY',W/2,H/2+112);
+  ctx.globalAlpha=1;
+}
+
+function render() {
+  ctx.save();
+  if (shakeX||shakeY) ctx.translate((Math.random()-0.5)*shakeX*2,(Math.random()-0.5)*shakeY*2);
+  drawBackground(); drawGrid();
+  if (state==='playing') {
+    drawTrail(); drawPhaseGlow(); drawOrbs(); drawHead();
+    drawParticles(); drawFloats(); drawHUD(); drawCharges();
+  } else if (state==='start') {
+    drawStart();
+  } else {
+    drawTrail(); drawOrbs(); drawParticles(); drawOver(); drawCharges();
+  }
   ctx.restore();
 }
 
-// ── INPUT ──────────────────────────────────────────────────────────────────────────
-function handleTap(isShare) {
-  if (gstate === 'start') {
-    sessionCount = (sessionCount||0) + 1;
-    gstate = 'playing';
-    initGame();
-    return;
-  }
-  if (gstate === 'playing') {
-    nextDir = (dir+1)%4;
-    return;
-  }
-  if (gstate === 'gameover' && deathDone && !retryLock) {
-    if (isShare) { doShare(); return; }
-    gstate = 'playing';
-    initGame();
-  }
+function loop() {
+  if (state==='playing') update(); else frame++;
+  render();
+  requestAnimationFrame(loop);
 }
 
-function doShare() {
-  const url = location.origin + location.pathname + '?challenge=' + score;
-  const text = 'I survived to ' + score + ' in SAND SERPENT. Beat it.';
-  if (navigator.share) {
-    navigator.share({title:'SAND SERPENT', text, url}).catch(()=>{});
-  } else {
-    navigator.clipboard?.writeText(text + '\n' + url)
-      .then(() => addFloat('COPIED!', CX/2, CY/2+185, '#ffaa00', 17))
-      .catch(()=>{});
-  }
+function handleInput() {
+  if (state==='start') { initGame(); state='playing'; }
+  else if (state==='playing') { turnRight(); }
+  else { initGame(); state='playing'; }
 }
 
-canvas.addEventListener('pointerdown', e => {
-  e.preventDefault();
-  if (gstate === 'gameover' && deathDone && !retryLock) {
-    const rect = canvas.getBoundingClientRect();
-    const scl = CX / rect.width;
-    const cy2 = (e.clientY - rect.top) * scl;
-    if (Math.abs(cy2 - (CY/2+150)) < 22) { handleTap(true); return; }
-  }
-  handleTap(false);
+canvas.addEventListener('pointerdown',e=>{e.preventDefault();handleInput();});
+document.addEventListener('keydown',e=>{
+  if(e.code==='Space'||e.code==='Enter'||e.code==='ArrowRight'){e.preventDefault();handleInput();}
 });
 
-document.addEventListener('keydown', e => {
-  if (['Space','Enter','ArrowRight','ArrowUp','ArrowLeft','ArrowDown'].includes(e.code)) {
-    e.preventDefault(); handleTap(false);
-  }
-});
-
-// ── BOOT ───────────────────────────────────────────────────────────────────────────
-loadBest();
-initCracks();
-const params = new URLSearchParams(location.search);
-challengeTarget = +params.get('challenge') || 0;
-sessionCount = 0; runCount = 0;
-// Init empty arrays so draw() works before first game
-snake=[]; trailSet=new Set(); trailArr=[]; orbs=[]; particles=[]; floats=[];
-score=0; charges=3; maxCharges=3; scoreScale=1; scaleMs=0;
-shakeAmt=0; shakeMs=0; flashA=0; sandRushMs=0; newBestFlash=0;
-deathDone=false; retryLock=false;
-requestAnimationFrame(update);
+loop();
 </script>
 </body>
 </html>
